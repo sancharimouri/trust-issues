@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.cache/
+
+# keys stay on your own computer
+.env*
+!.env.example

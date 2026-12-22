@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trust Issues: The City of Liars</title>
+  <meta name="description" content="Get off the train. Earn a ticket out. Work out who is lying.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%23ffc21a'/><path d='M6 13q10-6 20 0v4q-10 5-20 0z' fill='%230d0330'/><circle cx='12' cy='15' r='2.4' fill='white'/><circle cx='21' cy='15' r='2.4' fill='white'/></svg>">
+</head>
+<body>
+  <main id="stage">
+    <div id="fade"></div>
+    <section id="title"><h1>TRUST<span>ISSUES</span></h1><p id="tagline">The city of liars</p><div class="actions"><button id="new" class="big">Get off the train</button><button id="continue" class="big two" hidden>Continue</button><button id="mute" class="quiet"></button></div></section>
+    <section id="top" hidden><div id="goal"></div><div id="strip"></div><div id="clock"></div></section>
+    <section id="hud" hidden>
+      <div id="look" aria-live="polite"><h2></h2><p></p></div><div id="acts"></div>
+      <div id="needs"><label>Food<i id="food"></i></label><label>Water<i id="water"></i></label><label>Health<i id="health"></i></label></div>
+      <div id="money"><strong id="wallet"></strong><span id="safe">Wallet</span></div><div id="stats"></div>
+    </section>
+    <div id="layer"><div id="floats" aria-hidden="true"></div><section id="says" hidden></section><section id="bubbles" hidden aria-live="polite"></section></div><section id="talk" hidden aria-label="Conversation"></section><section id="toast" role="status" aria-live="polite"></section>
+    <section id="phone" hidden aria-label="Phone"></section><div id="flash" aria-hidden="true"></div><section id="panel" hidden role="dialog" aria-modal="true"></section>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
