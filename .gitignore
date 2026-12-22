@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .cache/
+.vercel/
 
 # keys stay on your own computer
 .env*

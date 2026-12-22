@@ -1,4 +1,4 @@
-// Lets the people of a street group answer you. It runs on the server, so the keys never reach the browser. No framework in here: Vite uses it now, a Cloudflare Worker can later.
+// Lets the people of a street group answer you. It runs on the server, so the keys never reach the browser. The development server and the real one (index.ts) both use it.
 import { MOODS, type Mood } from '../src/data/places.ts'
 import { TURNS } from '../src/data/talks.ts'
 
@@ -6,14 +6,25 @@ export type Said = { who: number; mood: Mood; text: string }
 /** `who` is the number of a person in the group, -1 is the player. */
 export type Ask = { place: string; about: string; people: { name: string; species: string; mood: string; honest: boolean; rumour: string }[]; lines: { who: number; text: string }[]; turn: number }
 type Env = Record<string, string | undefined>
-/** Free plans, tried from top to bottom. When one is used up, the next one answers. Names and options were read from the official pages on 22 December 2026. */
+/** Free plans, fastest first (measured on 22 December 2026). Every key opens every model of its service, and each pair has its own daily limit. */
 const SERVICES = [
-  { key: 'GROQ_API_KEY', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-120b', more: { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 900 } },
-  { key: 'GROQ_API_KEY', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-20b', more: { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 900 } },
-  { key: 'GEMINI_API_KEY', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-helium', more: { reasoning_effort: 'minimal', max_tokens: 900 } },
-  { key: 'MISTRAL_API_KEY', url: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', more: { max_tokens: 400 } },
+  { name: /^(\w+_)?groq(_api_key)?$/i, url: 'https://api.groq.com/openai/v1/chat/completions', models: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'], more: (m: string) => (m.startsWith('qwen') ? { reasoning_effort: 'none', max_completion_tokens: 500 } : { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 900 }) },
+  { name: /^(\w+_)?(googleapi|gemini)(_api_key)?$/i, url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'], more: () => ({ reasoning_effort: 'minimal', max_tokens: 900 }) },
+  { name: /^(\w+_)?mistral(_api_key)?$/i, url: 'https://api.mistral.ai/v1/chat/completions', models: ['mistral-small-latest'], more: () => ({ max_tokens: 400 }) },
 ]
-const resting = new Map<string, number>()
+/** After this long without an answer the next one is asked as well, and the first good answer wins. */
+const PATIENCE = 2500, LONGEST = 14000
+/** What we know about one key with one model: how much of the day is left (1 is all), when it was used, how often it failed in a row, and until when it rests. */
+type Lane = { id: string; tier: number; url: string; key: string; model: string; more: object; left: number; used: number; fails: number; rest: number }
+const memory = new Map<string, Lane>()
+let clock = 0
+export function lanes(env: Env): Lane[] {
+  return SERVICES.flatMap((s, tier) => Object.keys(env).filter((n) => env[n] && s.name.test(n)).flatMap((n) => s.models.map((model) => { const id = `${n} ${model}`; if (!memory.has(id)) memory.set(id, { id, tier, url: s.url, key: '', model, more: s.more(model), left: 1, used: 0, fails: 0, rest: 0 }); return Object.assign(memory.get(id)!, { key: env[n]! }) })))
+}
+/** Fastest service first. Inside a service the fullest one, so that all of them are used up evenly. */
+const inOrder = (all: Lane[], now: number) => all.filter((l) => l.rest <= now).sort((a, b) => a.tier - b.tier || b.left - a.left || a.used - b.used)
+/** 20 seconds after the first failure, twice as long after each further one, at most an hour. A service that names a time is believed. */
+function tired(l: Lane, now: number, said = 0) { l.fails++; l.rest = now + Math.min(3600_000, Math.max(said * 1000, 20_000 * 2 ** (l.fails - 1))) }
 const cut = (v: unknown, n: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
 
 /** Everything from the browser is cut to size here. The page cannot send its own instructions, only a scene and what was said. */
@@ -44,16 +55,21 @@ export function read(text: string, people: number): Said[] {
 }
 export async function answer(raw: unknown, env: Env, ask: typeof fetch = fetch, now = Date.now()): Promise<{ status: number; body: { lines: Said[] } | { error: 'bad request' | 'no key' | 'all busy' } }> {
   const a = clean(raw); if (!a) return { status: 400, body: { error: 'bad request' } }
-  const ready = SERVICES.filter((s) => env[s.key]); if (!ready.length) return { status: 200, body: { error: 'no key' } } // not a fault: the page has written lines
-  const messages = [{ role: 'system', content: prompt(a) }, { role: 'user', content: `${a.lines.map((l) => `${l.who < 0 ? 'Traveller' : a.people[l.who].name}: ${l.text}`).join('\n')}\n\nWrite what they answer now, as JSON.` }]
-  for (const s of ready) {
-    if ((resting.get(s.model) ?? 0) > now) continue
+  const all = lanes(env); if (!all.length) return { status: 200, body: { error: 'no key' } } // not a fault: the page has written lines
+  const messages = [{ role: 'system', content: prompt(a) }, { role: 'user', content: `${a.lines.map((l) => `${l.who < 0 ? 'Traveller' : a.people[l.who].name}: ${l.text}`).join('\n')}\n\nWrite what they answer now, as JSON.` }], stop = new AbortController()
+  const call = async (l: Lane): Promise<Said[]> => {
+    l.used = ++clock; l.left -= 0.001
     try {
-      const r = await ask(s.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${env[s.key]}` }, body: JSON.stringify({ model: s.model, messages, response_format: { type: 'json_object' }, ...s.more }), signal: AbortSignal.timeout(9000) })
-      if (!r.ok) { console.warn(`chat: ${s.model} answered ${r.status}`); resting.set(s.model, now + (r.status === 429 ? 60000 : 20000)); continue }
-      const lines = read(String(((await r.json()) as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content ?? ''), a.people.length); if (lines.length) return { status: 200, body: { lines } }
-    } catch (e) { console.warn(`chat: ${s.model} did not answer (${(e as Error).name})`); resting.set(s.model, now + 20000) }
+      const r = await ask(l.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${l.key}` }, body: JSON.stringify({ model: l.model, messages, response_format: { type: 'json_object' }, ...l.more }), signal: AbortSignal.any([stop.signal, AbortSignal.timeout(9000)]) }), most = Number(r.headers.get('x-ratelimit-limit-requests')), rest = r.headers.get('x-ratelimit-remaining-requests')
+      if (most && rest !== null) l.left = Number(rest) / most
+      if (!r.ok) { console.warn(`chat: ${l.id} answered ${r.status}`); tired(l, now, Number(r.headers.get('retry-after')) || 0); return [] }
+      const lines = read(String(((await r.json()) as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content ?? ''), a.people.length); if (lines.length) l.fails = 0; return lines
+    } catch (e) { if (!stop.signal.aborted) { console.warn(`chat: ${l.id} did not answer (${(e as Error).name})`); tired(l, now) } return [] }
   }
-  return { status: 503, body: { error: 'all busy' } }
+  const queue = inOrder(all, now), lines = await new Promise<Said[]>((done) => {
+    let open = 0, timer: ReturnType<typeof setTimeout> | undefined; const end = setTimeout(() => finish([]), LONGEST), finish = (l: Said[]) => { clearTimeout(timer); clearTimeout(end); stop.abort(); done(l) }
+    const next = () => { clearTimeout(timer); if (stop.signal.aborted) return; const l = queue.shift(); if (!l) { if (!open) finish([]); return } open++; timer = setTimeout(next, PATIENCE); void call(l).then((said) => { open--; if (stop.signal.aborted) return; if (said.length) finish(said); else next() }) }; next()
+  })
+  return { status: 200, body: lines.length ? { lines } : { error: 'all busy' } }
 }
-export const forget = () => resting.clear()
+export const forget = () => memory.clear()

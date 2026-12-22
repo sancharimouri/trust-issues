@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { answer } from './server/chat.ts'
 
-/** POST /api/chat for the development and preview servers. Keys come from `.env.local` and stay here: only names that start with VITE_ ever reach the page. */
+/** POST /api/chat for the development and preview servers. Keys come from `.env` and stay here: only names that start with VITE_ ever reach the page. */
 function chat(): Plugin {
   const use = (mode: string, dir: string) => async (req: IncomingMessage, res: ServerResponse) => {
     const send = (status: number, body: unknown) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)) }, site = req.headers['sec-fetch-site']

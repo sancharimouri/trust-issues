@@ -9,10 +9,19 @@ const says = (content: string, status = 200) => new Response(JSON.stringify({ ch
 beforeEach(() => { forget(); console.warn = () => {} })
 
 test('without a key nothing is called, and the page is told so', async () => { const r = await answer(ask(), {}, () => { throw new Error('called') }); assert.deepEqual(r, { status: 200, body: { error: 'no key' } }) })
-test('one request per answer, the key only in the header, and the next service takes over when one is used up', async () => {
-  const seen: { url: string; model: string; auth: string; body: string }[] = [], fake = (async (url: string, o: RequestInit) => { const body = String(o.body), model = JSON.parse(body).model; seen.push({ url, model, auth: (o.headers as Record<string, string>).authorization, body }); return model.startsWith('openai/') ? says('', 429) : says('{"lines":[{"who":1,"mood":"angry","text":"No."}]}') }) as typeof fetch
-  const env = { GROQ_API_KEY: 'gk', MISTRAL_API_KEY: 'mk' }, r = await answer(ask(), env, fake); assert.deepEqual(r.body, { lines: [{ who: 1, mood: 'angry', text: 'No.' }] }); assert.equal(seen.length, 3); assert.equal(seen[2].auth, 'Bearer mk'); assert.ok(seen.every((s) => !s.body.includes('gk') && !s.body.includes('mk')))
-  await answer(ask(), env, fake); assert.equal(seen.length, 4, 'a service that is used up is left alone for a while')
+const line = '{"lines":[{"who":1,"mood":"angry","text":"No."}]}'
+test('fastest service first, all keys used evenly, the next one takes over, and keys only travel in the header', async () => {
+  const seen: { url: string; model: string; auth: string; body: string }[] = [], full = new Set<string>(), fake = (async (url: string, o: RequestInit) => { const body = String(o.body); seen.push({ url, model: JSON.parse(body).model, auth: (o.headers as Record<string, string>).authorization, body }); return [...full].some((h) => url.includes(h)) ? says('', 429) : says(line) }) as typeof fetch
+  const env = { a_groq: 'ga', b_groq: 'gb', a_googleapi: 'oa', my_mistral: 'mk', GOOGLE_CLOUD_PROJECT: 'not a key' }
+  for (let i = 0; i < 6; i++) assert.deepEqual((await answer(ask(), env, fake)).body, { lines: [{ who: 1, mood: 'angry', text: 'No.' }] })
+  assert.equal(new Set(seen.map((s) => s.auth + s.model)).size, 6, 'six answers from six different places'); assert.ok(seen.every((s) => s.url.includes('groq')))
+  full.add('groq'); seen.length = 0; await answer(ask(), env, fake); assert.equal(seen.length, 7); assert.equal(seen[6].auth, 'Bearer oa')
+  seen.length = 0; await answer(ask(), env, fake); assert.equal(seen.length, 1, 'whoever is used up is left alone for a while')
+  full.add('google').add('mistral'); assert.deepEqual((await answer(ask(), env, fake)).body, { error: 'all busy' }); seen.length = 0; await answer(ask(), env, fake); assert.equal(seen.length, 0)
+  full.clear(); await answer(ask(), env, fake, Date.now() + 21_000); assert.ok(seen[0].url.includes('groq'), 'and back to the fastest when it has rested'); assert.ok(seen.every((s) => !/"g[ab]"|"mk"|"oa"/.test(s.body)))
+})
+test('a slow answer does not keep anybody waiting', async () => {
+  let n = 0; const fake = ((_: string, o: RequestInit) => (n++ ? Promise.resolve(says(line)) : new Promise((_, no) => { o.signal!.addEventListener('abort', () => no(new Error('stopped'))) }))) as typeof fetch, t = Date.now(), r = await answer(ask(), { groq: 'g' }, fake); assert.ok('lines' in r.body); assert.ok(Date.now() - t < 3200 && n === 2)
 })
 test('broken scenes are refused, long ones are cut, and there is no eleventh reply', () => {
   for (const bad of [null, 5, {}, ask({ people: [] }), ask({ turn: TURNS + 1 }), ask({ turn: 0 }), ask({ lines: [] }), ask({ lines: [{ who: 0, text: 'x' }] })]) assert.equal(clean(bad), null)

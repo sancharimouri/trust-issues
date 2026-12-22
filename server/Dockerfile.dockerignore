@@ -1,0 +1,4 @@
+*
+!package.json
+!server/*.ts
+!src/data/*.ts
